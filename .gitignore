@@ -1,0 +1,5 @@
+.env
+/docs/
+bin/
+coverage.out
+*.exe
