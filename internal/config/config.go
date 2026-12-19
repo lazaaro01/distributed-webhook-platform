@@ -13,6 +13,9 @@ type Config struct {
 }
 
 func Load() (Config, error) {
+	return load(true, true)
+}
+func load(admin, key bool) (Config, error) {
 	c := Config{Addr: os.Getenv("HTTP_ADDR"), DatabaseURL: os.Getenv("DATABASE_URL"), RabbitURL: os.Getenv("RABBITMQ_URL"), AdminToken: os.Getenv("ADMIN_TOKEN"), Environment: os.Getenv("APP_ENV")}
 	if c.Addr == "" {
 		c.Addr = ":8080"
@@ -25,10 +28,10 @@ func Load() (Config, error) {
 	}
 	var err error
 	c.EncryptionKey, err = base64.StdEncoding.DecodeString(os.Getenv("ENCRYPTION_KEY"))
-	if err != nil || len(c.EncryptionKey) != 32 {
+	if key && (err != nil || len(c.EncryptionKey) != 32) {
 		return c, errors.New("ENCRYPTION_KEY must be base64 of 32 bytes")
 	}
-	if len(c.AdminToken) < 32 {
+	if admin && len(c.AdminToken) < 32 {
 		return c, errors.New("ADMIN_TOKEN must have at least 32 characters")
 	}
 	u, err := url.Parse(c.DatabaseURL)

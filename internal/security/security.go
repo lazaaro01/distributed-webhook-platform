@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"errors"
+	"fmt"
 	"net"
 	"net/netip"
 	"net/url"
@@ -56,6 +57,12 @@ func (v *Vault) Decrypt(data []byte, org string) (string, error) {
 type Resolver interface {
 	LookupNetIP(context.Context, string, string) ([]netip.Addr, error)
 }
+
+var ErrDestinationRejected = errors.New("destination rejected")
+var ErrDNSResolution = errors.New("endpoint DNS resolution failed")
+
+func rejected(message string) error { return fmt.Errorf("%w: %s", ErrDestinationRejected, message) }
+
 type URLValidator struct {
 	Resolver   Resolver
 	Production bool
@@ -85,17 +92,23 @@ func PublicIP(ip netip.Addr) bool {
 	return true
 }
 func (v URLValidator) Validate(ctx context.Context, raw string) error {
+	_, err := v.Resolve(ctx, raw)
+	return err
+}
+
+// Resolve validates every DNS answer. Callers must dial the returned literal IP.
+func (v URLValidator) Resolve(ctx context.Context, raw string) ([]netip.Addr, error) {
 	u, err := url.Parse(raw)
 	if err != nil || len(raw) > 2048 || u.Hostname() == "" || u.User != nil || u.Fragment != "" || (u.Scheme != "http" && u.Scheme != "https") || (v.Production && u.Scheme != "https") {
-		return errors.New("invalid endpoint URL or scheme")
+		return nil, rejected("invalid endpoint URL or scheme")
 	}
 	if strings.Contains(u.Hostname(), "%") {
-		return errors.New("IP zones forbidden")
+		return nil, rejected("IP zones forbidden")
 	}
 	if p := u.Port(); p != "" {
 		n, err := strconv.Atoi(p)
 		if err != nil || n < 1 || n > 65535 {
-			return errors.New("invalid endpoint port")
+			return nil, rejected("invalid endpoint port")
 		}
 	}
 	var ips []netip.Addr
@@ -108,16 +121,16 @@ func (v URLValidator) Validate(ctx context.Context, raw string) error {
 		}
 		ips, err = r.LookupNetIP(ctx, "ip", u.Hostname())
 		if err != nil {
-			return errors.New("endpoint DNS resolution failed")
+			return nil, ErrDNSResolution
 		}
 	}
 	if len(ips) == 0 {
-		return errors.New("endpoint has no addresses")
+		return nil, ErrDNSResolution
 	}
 	for _, ip := range ips {
 		if !PublicIP(ip) {
-			return errors.New("endpoint resolves to forbidden address")
+			return nil, rejected("endpoint resolves to forbidden address")
 		}
 	}
-	return nil
+	return ips, nil
 }

@@ -17,6 +17,7 @@ import (
 	"github.com/local/distributed-webhook-platform/internal/infrastructure/postgres"
 	"github.com/local/distributed-webhook-platform/internal/interfaces/httpapi"
 	"github.com/local/distributed-webhook-platform/internal/security"
+	"github.com/local/distributed-webhook-platform/migrations"
 	amqp "github.com/rabbitmq/amqp091-go"
 )
 
@@ -48,7 +49,7 @@ func run(log *slog.Logger) error {
 			return err
 		}
 		var schema bool
-		if err := pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE name='001_foundation.sql')`).Scan(&schema); err != nil {
+		if err := pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE name=$1)`, migrations.Current).Scan(&schema); err != nil {
 			return err
 		}
 		if !schema {

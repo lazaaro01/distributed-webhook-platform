@@ -7,10 +7,12 @@ import (
 )
 
 var (
-	ErrNotFound       = errors.New("resource not found")
-	ErrUnauthorized   = errors.New("invalid or revoked API key")
-	ErrConflict       = errors.New("idempotency key already used with different content")
-	ErrInvalidPayload = errors.New("payload cannot be represented as PostgreSQL JSONB")
+	ErrNotFound         = errors.New("resource not found")
+	ErrUnauthorized     = errors.New("invalid or revoked API key")
+	ErrConflict         = errors.New("idempotency key already used with different content")
+	ErrInvalidPayload   = errors.New("payload cannot be represented as PostgreSQL JSONB")
+	ErrReplayNotAllowed = errors.New("only failed or dead_letter deliveries can be replayed")
+	ErrEndpointInactive = errors.New("replay requires an active endpoint")
 )
 
 type Organization struct {
@@ -46,6 +48,8 @@ type Page struct {
 	BeforeID   string
 	Limit      int
 	EventType  string
+	Status     string
+	EndpointID string
 	From       *time.Time
 	Until      *time.Time
 }

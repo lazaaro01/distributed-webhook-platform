@@ -81,6 +81,10 @@ func (a *API) Handler() http.Handler {
 	private.HandleFunc("POST /v1/events", a.ingest)
 	private.HandleFunc("GET /v1/events", a.events)
 	private.HandleFunc("GET /v1/events/{id}", a.event)
+	private.HandleFunc("GET /v1/deliveries", a.deliveries)
+	private.HandleFunc("GET /v1/deliveries/{id}", a.delivery)
+	private.HandleFunc("GET /v1/deliveries/{id}/attempts", a.attempts)
+	private.HandleFunc("POST /v1/deliveries/{id}/replay", a.replay)
 	m.Handle("/v1/", a.auth(private))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -124,6 +128,10 @@ func (a *API) fail(w http.ResponseWriter, err error) {
 		writeError(w, 409, "idempotency_conflict", err.Error())
 	case errors.Is(err, domain.ErrInvalidPayload):
 		writeError(w, 400, "validation_error", err.Error())
+	case errors.Is(err, domain.ErrReplayNotAllowed):
+		writeError(w, 409, "replay_not_allowed", err.Error())
+	case errors.Is(err, domain.ErrEndpointInactive):
+		writeError(w, 409, "endpoint_inactive", err.Error())
 	default:
 		if a.Logger != nil {
 			a.Logger.Error("request operation failed", "category", "storage_or_internal")

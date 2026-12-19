@@ -15,6 +15,8 @@ import (
 //go:embed *.sql
 var files embed.FS
 
+const Current = "002_retries_replay.sql"
+
 func Up(ctx context.Context, pool *pgxpool.Pool) error {
 	tx, err := pool.Begin(ctx)
 	if err != nil {

@@ -30,6 +30,10 @@ type Repository interface {
 	Ingest(context.Context, string, domain.Event) (string, error)
 	Event(context.Context, string, string) (domain.Event, error)
 	Events(context.Context, string, domain.Page) ([]domain.Event, error)
+	Delivery(context.Context, string, string) (domain.Delivery, error)
+	Deliveries(context.Context, string, domain.Page) ([]domain.Delivery, error)
+	Attempts(context.Context, string, string, domain.Page) ([]domain.DeliveryAttempt, error)
+	Replay(context.Context, string, string, string) (domain.Replay, error)
 }
 type Service struct {
 	Repo  Repository

@@ -28,7 +28,7 @@ func Smoke(ctx context.Context, c *Client) (err error) {
 		} `json:"endpoint"`
 		Secret string `json:"secret"`
 	}
-	if err = c.Request(ctx, "POST", "/v1/endpoints", map[string]string{"url": "https://1.1.1.1/webhook-smoke"}, org.Key, false, 201, &endpoint); err != nil {
+	if err = c.Request(ctx, "POST", "/v1/endpoints", map[string]any{"url": "https://1.1.1.1/webhook-smoke", "enabled": false}, org.Key, false, 201, &endpoint); err != nil {
 		return err
 	}
 	if endpoint.Endpoint.ID == "" || endpoint.Secret == "" {
@@ -70,6 +70,23 @@ func Smoke(ctx context.Context, c *Client) (err error) {
 	}
 	if stored.ID != event.EventID || len(stored.Payload) != 1 || !stored.Payload["ok"] {
 		return errors.New("persisted payload differs from accepted event")
+	}
+	var deliveries struct {
+		Items []any `json:"items"`
+	}
+	if err = c.Request(ctx, "GET", "/v1/deliveries?status=dead_letter", nil, org.Key, false, 200, &deliveries); err != nil {
+		return err
+	}
+	if len(deliveries.Items) != 0 {
+		return errors.New("disabled endpoint unexpectedly created deliveries")
+	}
+	for _, suffix := range []string{"", "/attempts"} {
+		if err = c.Request(ctx, "GET", "/v1/deliveries/"+event.EventID+suffix, nil, org.Key, false, 404, nil); err != nil {
+			return err
+		}
+	}
+	if err = c.Request(ctx, "POST", "/v1/deliveries/"+event.EventID+"/replay", nil, org.Key, false, 404, nil); err != nil {
+		return err
 	}
 	if err = c.Request(ctx, "DELETE", path, nil, org.Key, false, 204, nil); err != nil {
 		return err

@@ -58,6 +58,72 @@ services:
     security_opt: ["no-new-privileges:true"]
     cap_drop: ["ALL"]
     stop_grace_period: 25s
+  outbox-publisher:
+    build:
+      context: .
+      dockerfile: deployments/docker/Dockerfile
+    entrypoint: ["outbox-publisher"]
+    environment:
+      APP_ENV: development
+      HTTP_ADDR: :8081
+      DATABASE_URL: postgres://webhook:webhook_local@postgres:5432/webhook?sslmode=disable
+      RABBITMQ_URL: amqp://webhook:webhook_local@rabbitmq:5672/
+      RABBITMQ_EXCHANGE: ${RABBITMQ_EXCHANGE:-webhook.deliveries}
+      RABBITMQ_QUEUE: ${RABBITMQ_QUEUE:-webhook.deliveries}
+      RABBITMQ_ROUTING_KEY: ${RABBITMQ_ROUTING_KEY:-delivery}
+      PUBLISH_TIMEOUT: ${PUBLISH_TIMEOUT:-5s}
+      OUTBOX_POLL_INTERVAL: ${OUTBOX_POLL_INTERVAL:-500ms}
+    ports: ["127.0.0.1:8081:8081"]
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+      rabbitmq: {condition: service_healthy}
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8081/health/ready"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+    init: true
+    read_only: true
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: ["ALL"]
+    stop_grace_period: 25s
+  worker:
+    build:
+      context: .
+      dockerfile: deployments/docker/Dockerfile
+    entrypoint: ["worker"]
+    environment:
+      APP_ENV: development
+      HTTP_ADDR: :8082
+      DATABASE_URL: postgres://webhook:webhook_local@postgres:5432/webhook?sslmode=disable
+      RABBITMQ_URL: amqp://webhook:webhook_local@rabbitmq:5672/
+      ENCRYPTION_KEY: ${ENCRYPTION_KEY:?generate ENCRYPTION_KEY in .env}
+      WORKER_CONCURRENCY: ${WORKER_CONCURRENCY:-4}
+      DELIVERY_HTTP_TIMEOUT: ${DELIVERY_HTTP_TIMEOUT:-10s}
+      WORKER_LEASE: ${WORKER_LEASE:-45s}
+      WORKER_MAX_ATTEMPTS: ${WORKER_MAX_ATTEMPTS:-8}
+      RETRY_INITIAL_INTERVAL: ${RETRY_INITIAL_INTERVAL:-5s}
+      RETRY_MULTIPLIER: ${RETRY_MULTIPLIER:-2}
+      RETRY_MAX_INTERVAL: ${RETRY_MAX_INTERVAL:-1h}
+      HTTP_RESPONSE_LIMIT: ${HTTP_RESPONSE_LIMIT:-4096}
+      RABBITMQ_EXCHANGE: ${RABBITMQ_EXCHANGE:-webhook.deliveries}
+      RABBITMQ_QUEUE: ${RABBITMQ_QUEUE:-webhook.deliveries}
+      RABBITMQ_ROUTING_KEY: ${RABBITMQ_ROUTING_KEY:-delivery}
+      PUBLISH_TIMEOUT: ${PUBLISH_TIMEOUT:-5s}
+    ports: ["127.0.0.1:8082:8082"]
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+      rabbitmq: {condition: service_healthy}
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8082/health/ready"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+    init: true
+    read_only: true
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: ["ALL"]
+    stop_grace_period: 25s
   test:
     image: golang:1.25.5
     profiles: ["test"]
@@ -68,9 +134,14 @@ services:
       - go-build-cache:/root/.cache/go-build
     environment:
       TEST_DATABASE_URL: postgres://webhook:webhook_local@postgres:5432/webhook?sslmode=disable
-    command: ["sh", "-ec", "go vet ./... && go test -race ./... && go test -race -tags=integration -count=1 -timeout=2m ./tests/integration/... && go build ./..."]
+      TEST_RABBITMQ_URL: amqp://webhook:webhook_local@rabbitmq:5672/
+      GIT_CONFIG_COUNT: "1"
+      GIT_CONFIG_KEY_0: safe.directory
+      GIT_CONFIG_VALUE_0: /src
+    command: ["sh", "-ec", "go vet ./... && go test -race -timeout=2m ./... && go test -race -tags=integration -count=1 -timeout=2m ./tests/integration/... && go build ./..."]
     depends_on:
       postgres: {condition: service_healthy}
+      rabbitmq: {condition: service_healthy}
 volumes:
   postgres-data:
   rabbitmq-data:

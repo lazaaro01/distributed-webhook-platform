@@ -51,15 +51,15 @@ func withStopped(ctx context.Context, service string, check func() error) (err e
 	}
 	return check()
 }
-func checkExit(ctx context.Context) error {
-	cmd := exec.CommandContext(ctx, "docker", "compose", "ps", "--all", "--quiet", "api")
+func checkExit(ctx context.Context, service string) error {
+	cmd := exec.CommandContext(ctx, "docker", "compose", "ps", "--all", "--quiet", service)
 	raw, err := cmd.Output()
 	if err != nil {
 		return fmt.Errorf("find API container: %w", err)
 	}
 	id := strings.TrimSpace(string(raw))
 	if id == "" || strings.ContainsAny(id, "\r\n") {
-		return errors.New("expected exactly one API container")
+		return errors.New("expected exactly one container for " + service)
 	}
 	cmd = exec.CommandContext(ctx, "docker", "inspect", "--format", "{{json .State}}", id)
 	raw, err = cmd.Output()
@@ -80,7 +80,27 @@ func checkExit(ctx context.Context) error {
 	return nil
 }
 func Recovery(ctx context.Context, c *Client) (err error) {
-	if err = waitReady(ctx, c); err != nil {
+	clients := []*Client{c}
+	for _, entry := range []struct{ name, fallback string }{{"PUBLISHER_URL", "http://localhost:8081"}, {"WORKER_URL", "http://localhost:8082"}} {
+		base := os.Getenv(entry.name)
+		if base == "" {
+			base = entry.fallback
+		}
+		client, e := NewClient(base, c.AdminToken)
+		if e != nil {
+			return e
+		}
+		clients = append(clients, client)
+	}
+	waitAll := func() error {
+		for _, client := range clients {
+			if err := waitReady(ctx, client); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	if err = waitAll(); err != nil {
 		return err
 	}
 	org, err := c.organization(ctx, "Recovery")
@@ -95,11 +115,13 @@ func Recovery(ctx context.Context, c *Client) (err error) {
 	}()
 	var event Accepted
 	err = withStopped(ctx, "rabbitmq", func() error {
-		if err := c.Request(ctx, "GET", "/health/ready", nil, "", false, 503, nil); err != nil {
-			return err
-		}
-		if err := c.Request(ctx, "GET", "/health/live", nil, "", false, 200, nil); err != nil {
-			return err
+		for _, client := range clients {
+			if err := client.Request(ctx, "GET", "/health/ready", nil, "", false, 503, nil); err != nil {
+				return err
+			}
+			if err := client.Request(ctx, "GET", "/health/live", nil, "", false, 200, nil); err != nil {
+				return err
+			}
 		}
 		id, err := unique()
 		if err != nil {
@@ -117,14 +139,34 @@ func Recovery(ctx context.Context, c *Client) (err error) {
 	if err != nil {
 		return err
 	}
-	if err = waitReady(ctx, c); err != nil {
+	if err = waitAll(); err != nil {
 		return err
 	}
-	if err = withStopped(ctx, "api", func() error { return checkExit(ctx) }); err != nil {
+	err = withStopped(ctx, "postgres", func() error {
+		for _, client := range clients {
+			if err := client.Request(ctx, "GET", "/health/ready", nil, "", false, 503, nil); err != nil {
+				return err
+			}
+			if err := client.Request(ctx, "GET", "/health/live", nil, "", false, 200, nil); err != nil {
+				return err
+			}
+		}
+		return c.Request(ctx, "GET", "/v1/organizations/me", nil, org.Key, false, 503, nil)
+	})
+	if err != nil {
 		return err
 	}
-	if err = waitReady(ctx, c); err != nil {
+	if err = waitAll(); err != nil {
 		return err
+	}
+	for _, service := range []string{"api", "worker", "outbox-publisher"} {
+		// Check process shutdown only after dependencies have recovered.
+		if err = withStopped(ctx, service, func() error { return checkExit(ctx, service) }); err != nil {
+			return err
+		}
+		if err = waitAll(); err != nil {
+			return err
+		}
 	}
 	var stored struct {
 		ID      string          `json:"id"`
@@ -140,6 +182,6 @@ func Recovery(ctx context.Context, c *Client) (err error) {
 		return err
 	}
 	revoked = true
-	fmt.Println("PASS: real broker outage, durable ingestion, broker recovery, SIGTERM exit=0 and event read after API restart")
+	fmt.Println("PASS: broker/database outages, durable ingestion, reconnect of all processes, SIGTERM exit=0 and event read after restart")
 	return nil
 }
