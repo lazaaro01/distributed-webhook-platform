@@ -38,3 +38,14 @@ jobs:
       - run: go test -race -timeout=2m ./...
       - run: go test -race -tags=integration -count=1 -timeout=2m ./tests/integration/...
       - run: go build ./...
+      - name: Validate Kustomize manifests
+        env:
+          KUBECTL_VERSION: v1.37.0
+        run: |
+          task_dir=$(mktemp -d)
+          curl -fsSL "https://dl.k8s.io/release/${KUBECTL_VERSION}/bin/linux/amd64/kubectl" -o "$task_dir/kubectl"
+          curl -fsSL "https://dl.k8s.io/release/${KUBECTL_VERSION}/bin/linux/amd64/kubectl.sha256" -o "$task_dir/kubectl.sha256"
+          printf '%s  %s\n' "$(cat "$task_dir/kubectl.sha256")" "$task_dir/kubectl" | sha256sum -c -
+          chmod +x "$task_dir/kubectl"
+          "$task_dir/kubectl" kustomize deployments/kubernetes/overlays/kind > /dev/null
+          "$task_dir/kubectl" kustomize deployments/kubernetes/tests > /dev/null

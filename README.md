@@ -104,8 +104,10 @@ internal/
   runtimeapp/                   Composição e ciclo de vida dos processos
   security/                     Credenciais, criptografia e validação de destinos
   devcheck/                     Cliente e verificações do ambiente de desenvolvimento
+  kindenv/                      Implantação e validação do cluster local
 migrations/                     Schema SQL versionado
 deployments/docker/             Dockerfile multi-stage
+deployments/kubernetes/         Base Kustomize, overlay kind e Job de testes
 tests/integration/              Testes com PostgreSQL real
 scripts/                        Segredos, smoke HTTP e recuperação
 docker-compose.yml
@@ -186,7 +188,137 @@ O Compose configura os endereços internos dos serviços. Para rodar Go diretame
 
 Em outros terminais WSL, com o mesmo ambiente exportado, execute `HTTP_ADDR=:8081 go run ./cmd/outbox-publisher` e `HTTP_ADDR=:8082 go run ./cmd/worker`. Para escalar workers, use endereços HTTP diferentes ou override de Compose sem porta fixa de host; o mapeamento padrão de 8082 impede usar diretamente `--scale worker`.
 
+## Kubernetes local com kind e Kustomize
+
+Ambiente **experimental adicional**, executado pelo Docker Engine no WSL.
+O Compose continua sendo o caminho de desenvolvimento e seus volumes não são
+compartilhados com Kubernetes. O kind usa um nó local e, por padrão, dois pods
+de Worker; isso valida escala de processos, sem representar alta disponibilidade.
+
+Pré-requisitos no WSL: Go 1.25.5+, Docker Engine, kind **v0.33.0** e kubectl
+**v1.37.0**. Kustomize **v5.8.1** já vem no kubectl utilizado. A imagem do nó é
+Kubernetes **v1.37.0**, fixada por digest em `deployments/kubernetes/kind.yaml`.
+Instalação das ferramentas: [kind](https://kind.sigs.k8s.io/docs/user/quick-start/)
+e [kubectl Linux](https://kubernetes.io/docs/tasks/tools/install-kubectl-linux/).
+Use as versões indicadas; não é necessário instalar Kustomize separadamente.
+
+Na raiz do projeto, no terminal WSL:
+
+```sh
+# Somente se ainda não houver .env:
+[ -f .env ] || sh scripts/generate-secrets.sh
+
+make kind-up
+make kind-status
+curl -fsS http://localhost:18080/health/ready
+make kind-check
+```
+
+`kind-up` cria o cluster dedicado `webhook-platform`, compila/carrega uma imagem
+com tag única, renderiza o overlay e implanta em etapas:
+
+1. Namespace, ServiceAccount, ConfigMap e Secrets.
+2. PostgreSQL e RabbitMQ em StatefulSets com PVCs; aguarda readiness.
+3. Job de migrations; aguarda conclusão com sucesso.
+4. API, Publisher e Workers em Deployments; aguarda rollout e readiness.
+
+Em uma atualização, Workers e Publisher antigos são pausados antes das migrations.
+Falha na migration interrompe a implantação; corrija a causa e execute `kind-up`
+novamente. Não há aplicação automática de rollback de schema. A imagem usa
+`imagePullPolicy: Never`, e o kind recebe a imagem local sem registry externo.
+Job novo por implantação e tag única evitam reutilizar um Job concluído ou imagem
+antiga. Jobs concluídos têm limpeza automática após uma hora.
+
+```mermaid
+flowchart LR
+    Client[Cliente local] -->|localhost:18080| NodePort[Service API / NodePort]
+    subgraph Kind[Cluster kind - um nó]
+        NodePort --> API[Deployment API]
+        Migration[Job de migrations] --> PG[(PostgreSQL / PVC)]
+        API --> PG
+        PG --> Publisher[Deployment Publisher]
+        Publisher --> RMQ[(RabbitMQ / PVC)]
+        RMQ --> Workers[Deployment Worker - múltiplos pods]
+        Workers --> PG
+    end
+    Workers -->|HTTP público assinado| Endpoint[Endpoint externo]
+```
+
+Somente a API é exposta ao host, em `127.0.0.1:18080`; as portas do Compose
+continuam em `8080/8081/8082`. Banco, broker, Publisher e Workers usam Services
+internos. Liveness não depende do banco/broker, evitando reinícios indiscriminados
+durante falhas; readiness retira pods indisponíveis do tráfego do Service.
+
+### Configuração e segredos do cluster
+
+- `deployments/kubernetes/base/`: recursos comuns, configuração e referências a Secrets.
+- `deployments/kubernetes/overlays/kind/`: namespace e exposição local da API.
+- `deployments/kubernetes/tests/`: imagem e Job dos testes de integração.
+- `scripts/kind/`: auxiliar Go que garante ordem de implantação e validação.
+
+`ADMIN_TOKEN` e `ENCRYPTION_KEY` são lidos do `.env`. Senhas independentes de banco
+e broker são geradas no primeiro bootstrap, diretamente na API Kubernetes, sem
+arquivos de credenciais no checkout. Secrets existentes são preservados; o auxiliar
+recusa troca silenciosa de chave ou recriação de senha quando já existe PVC.
+Os demais parâmetros da aplicação são declarados no ConfigMap do Kustomize;
+alterá-los no `.env` do Compose não altera o cluster automaticamente.
+
+O kubeconfig fica no WSL em `~/.kube/webhook-platform-kind.config`, com permissão
+`0600`. Os comandos fixam esse arquivo, o contexto `kind-webhook-platform` e o
+namespace `webhook-platform`; não trocam o contexto global do usuário.
+Não existe pasta `.local` no projeto nem Secret com valores reais nos manifests.
+
+Exemplo de inspeção manual:
+
+```sh
+kubectl --kubeconfig ~/.kube/webhook-platform-kind.config \
+  --context kind-webhook-platform -n webhook-platform get pods,pvc,jobs
+```
+
+### Escala, testes e persistência
+
+```sh
+make kind-scale WORKERS=3
+make kind-check
+```
+
+`kind-check` valida manifests no servidor, executa smoke HTTP, escala
+temporariamente para três Workers e recria os pods. Um Job executa os testes de
+integração com `-race` usando PostgreSQL, RabbitMQ e receptor HTTP reais dentro
+do cluster. Depois, verifica que um evento continua consultável após recriar
+API/PostgreSQL/RabbitMQ e que o volume do broker preserva um marcador de teste.
+A quantidade anterior de Workers é restaurada ao final. O smoke não envia
+notificações à internet e a proteção SSRF continua ativa.
+
+`kind-up` reaplica a quantidade declarada no Kustomize (dois Workers por padrão).
+Para manter outra quantidade entre implantações, ajuste o overlay.
+
+Pods usam requests/limits, usuários numéricos não root, seccomp, capabilities
+removidas, filesystem read-only e ServiceAccount sem token. O namespace aplica
+Pod Security `restricted`. A API não recebe credenciais administrativas do cluster.
+
+PVCs sobrevivem à recriação dos pods, mas **excluir o cluster kind apaga os dados
+locais dele**. O armazenamento local do kind, Secrets sem criptografia em repouso
+configurada e banco/broker de uma réplica não constituem uma arquitetura de
+produção. Ingress/TLS de produção, HA, backups externos, autoscaling e políticas
+de rede com enforcement não estão incluídos neste ambiente experimental.
+
+Inspecionar os templates sem aplicar:
+
+```sh
+make kind-render
+```
+
+Use `kind-up` para implantar: aplicar o overlay completo diretamente não garante
+a ordem do Job de migrations nem a resolução da tag de imagem local.
+Para remover **o cluster e seus dados**, sem afetar o Compose:
+
+```sh
+make kind-delete
+```
+
 ## API
+
 
 As rotas da organização usam `X-API-Key`. A criação de organizações exige `Authorization: Bearer <ADMIN_TOKEN>` e retorna a primeira API Key. Chaves e segredos originais são apresentados somente na criação.
 
@@ -275,6 +407,12 @@ Make é opcional. No Ubuntu/WSL, instale com `sudo apt-get install make`.
 | `make smoke` | Executar o smoke HTTP em Go, carregando `.env` |
 | `make recovery` | Verificar falha do broker e reinício da API com Go |
 | `make down` | Parar e remover containers, preservando volumes |
+| `make kind-up` | Implantar/atualizar o ambiente Kubernetes experimental |
+| `make kind-check` | Validar manifests, escala, integração e persistência no kind |
+| `make kind-status` | Inspecionar pods, Services, PVCs e Jobs do cluster |
+| `make kind-scale WORKERS=3` | Ajustar a quantidade de pods Worker |
+| `make kind-render` | Renderizar o overlay Kustomize |
+| `make kind-delete` | Excluir o cluster kind e seus dados |
 
 No PowerShell, dentro da pasta do projeto, encaminhe o comando ao WSL:
 

@@ -1,0 +1,16 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: webhook-platform
+  labels:
+    webhook.platform/stage: bootstrap
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/enforce-version: v1.37
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: webhook-runtime
+  labels:
+    webhook.platform/stage: bootstrap
+automountServiceAccountToken: false

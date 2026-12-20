@@ -1,0 +1,34 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - namespace.yaml
+  - postgres.yaml
+  - rabbitmq.yaml
+  - api.yaml
+  - publisher.yaml
+  - worker.yaml
+  - migrate.yaml
+labels:
+  - pairs:
+      app.kubernetes.io/part-of: webhook-platform
+    includeTemplates: true
+configMapGenerator:
+  - name: webhook-config
+    literals:
+      - APP_ENV=development
+      - WORKER_CONCURRENCY=4
+      - DELIVERY_HTTP_TIMEOUT=10s
+      - WORKER_LEASE=45s
+      - WORKER_MAX_ATTEMPTS=8
+      - RETRY_INITIAL_INTERVAL=5s
+      - RETRY_MULTIPLIER=2
+      - RETRY_MAX_INTERVAL=1h
+      - HTTP_RESPONSE_LIMIT=4096
+      - PUBLISH_TIMEOUT=5s
+      - OUTBOX_POLL_INTERVAL=500ms
+      - RABBITMQ_EXCHANGE=webhook.deliveries
+      - RABBITMQ_QUEUE=webhook.deliveries
+      - RABBITMQ_ROUTING_KEY=delivery
+generatorOptions:
+  labels:
+    webhook.platform/stage: bootstrap
